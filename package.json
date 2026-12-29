@@ -1,0 +1,19 @@
+{
+  "name": "linkfeed",
+  "author": "Konstantin-X",
+  "version": "1.0.0",
+  "keywords": ["javascript","feed","telegram","bot","cloudflare","wrangler","link"],
+  "license": "ISC",
+  "description": "Send a link to your Telegram bot. Read it later in your own clean feed.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Konstantin-X/linkfeed.git"
+  },
+  "main": "index.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "devDependencies": {
+    "wrangler": "^4.172.1"
+  }
+}
