@@ -8,4 +8,11 @@ database_name = "links"
 database_id = "PASTE_ID_FROM_d1_create"
 
 [triggers]
-crons = ["0 3 * * *"]   # UTC, i.e. 05:00 EET (06:00 EEST in summer)
+crons = ["0 3 * * *"]   # UTC, то есть 05:00 EET (летом 06:00 EEST)
+
+[ai]
+binding = "AI"
+
+[vars]
+AI_MODEL = "@cf/google/gemma-4-26b-a4b-it"
+TAG_LANGUAGE = "Russian"
