@@ -201,16 +201,34 @@ async function feed(env, params) {
     where.push('id IN (SELECT link_id FROM link_tags WHERE tag = ?)');
     args.push(tag);
   }
+  // Site filter: independent of tabs, tags and search. Options come from the current tab
+  const site = params.get('site') || '';
+  const hosts = (await env.DB.prepare(`SELECT id, url FROM links WHERE ${tab ? TABS[tab][1] : '1'}`).all())
+    .results.map((r) => ({ id: r.id, host: hostOf(r.url) }));
+  const counts = {};
+  for (const h of hosts) counts[h.host] = (counts[h.host] || 0) + 1;
+  if (site) {
+    counts[site] ??= 0;
+    where.push('id IN (SELECT value FROM json_each(?))');
+    args.push(JSON.stringify(hosts.filter((h) => h.host === site).map((h) => h.id)));
+  }
+  // Feed address that keeps the current filters, with some of them replaced
+  const href = (over) => {
+    const p = new URLSearchParams();
+    for (const [k, v] of Object.entries({ tab, q, tag, site, ...over })) if (v) p.set(k, v);
+    return esc('/?' + p);
+  };
+
   const [links, allTags] = await env.DB.batch([
     env.DB.prepare(
       `SELECT *, (SELECT group_concat(tag, ', ') FROM link_tags WHERE link_id = links.id) AS tags
-       FROM links WHERE ${where.join(' AND ')} ORDER BY created_at DESC LIMIT 100`
+       FROM links WHERE ${where.join(' AND ') || '1'} ORDER BY created_at, id LIMIT 100`
     ).bind(...args),
     env.DB.prepare('SELECT DISTINCT tag FROM link_tags ORDER BY tag'),
   ]);
   const results = links.results;
   const chip = (t) =>
-    `<a class="tag" href="/?tag=${encodeURIComponent(t)}"${t === tag ? ' aria-current="page"' : ''}>#${esc(t)}</a>`;
+    `<a class="tag" href="${href({ tab: '', tag: t === tag ? '' : t })}"${t === tag ? ' aria-current="page"' : ''}>#${esc(t)}</a>`;
 
   const date = new Intl.DateTimeFormat('en-GB', {
     timeZone: 'Europe/Kyiv', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit',
@@ -226,27 +244,27 @@ async function feed(env, params) {
     ${l.image ? `<img src="${esc(l.image)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ''}
     <h2><a href="${esc(l.url)}" data-id="${l.id}" target="_blank" rel="noopener noreferrer">${esc(l.title || l.url)}</a></h2>
     ${l.description ? `<p>${esc(l.description)}</p>` : ''}
-    <small>${esc(new URL(l.url).hostname)}, ${date.format(l.created_at * 1000)}</small>
+    <small><a href="${href({ site: hostOf(l.url) })}">${esc(hostOf(l.url))}</a>, ${date.format(l.created_at * 1000)}</small>
     ${l.tags ? `<div class="tags">${l.tags.split(', ').map(chip).join('')}</div>` : ''}
   </article><aside>
     ${button(l.id, 'fav', l.favorite ? 'Remove from favorites' : 'Add to favorites', ICONS.star, l.favorite)}
     ${button(l.id, 'read', l.read_at ? 'Mark as unread' : 'Mark as read', ICONS.eye, l.read_at)}
-    <form method="post" data-tags="${esc(l.tags || '')}">
-      <input type="hidden" name="id" value="${l.id}"><input type="hidden" name="do" value="tags"><input type="hidden" name="tags">
-      <button title="Tags" aria-label="Tags"><svg viewBox="0 0 24 24">${ICONS.tag}</svg></button></form>
+    <button type="button" data-tag-id="${l.id}" data-tags="${esc(l.tags || '')}" title="Tags" aria-label="Tags"><svg viewBox="0 0 24 24">${ICONS.tag}</svg></button>
     ${button(l.id, 'del', 'Delete', ICONS.trash)}
   </aside></div>`).join('');
 
   const nav = Object.entries(TABS).map(([k, [name]]) =>
-    `<a href="/?tab=${k}"${k === tab ? ' aria-current="page"' : ''}>${name}</a>`).join('');
+    `<a href="${href({ tab: k, q: '', tag: '' })}"${k === tab ? ' aria-current="page"' : ''}>${name}</a>`).join('');
 
   return new Response(`<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>Link Feed</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230b5c56'/%3E%3Crect x='7' y='7' width='18' height='19' rx='3' fill='%23f2f7f6'/%3E%3Cpath d='M10 15h12M10 19h12M10 23h7' stroke='%230b5c56' stroke-width='2'/%3E%3Cpath d='M18 5h5v10l-2.5-2.5L18 15Z' fill='%23f2b441'/%3E%3C/svg%3E">
 <style>
 :root{color-scheme:light dark;--bg:#eef1f0;--card:#fff;--ink:#17201e;--mute:#5d6b68;--link:#0b5c56}
 @media(prefers-color-scheme:dark){:root{--bg:#121817;--card:#1b2321;--ink:#e4ebe9;--mute:#93a29e;--link:#7ccfc4}}
 body{margin:0 auto;max-width:43rem;padding:1rem;background:var(--bg);color:var(--ink);font:1rem/1.5 system-ui,sans-serif}
-nav{display:flex;gap:1.2rem;margin-bottom:1rem}a{color:var(--link)}
+.bar{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem 1rem;margin-bottom:.75rem}
+.bar select{margin-left:auto;max-width:100%}nav{display:flex;gap:1.2rem}a{color:var(--link)}
 nav a[aria-current]{color:var(--ink);font-weight:700;text-decoration:none}
 form{margin:0}.row{display:flex;gap:.5rem;align-items:flex-start;margin-bottom:.75rem}
 aside{display:flex;flex-direction:column;gap:.5rem;padding-top:.5rem}
@@ -256,21 +274,65 @@ small{color:var(--mute)}
 button{display:grid;place-items:center;width:2.5rem;height:2.5rem;padding:0;color:var(--mute);background:var(--card);border:0;border-radius:6px;cursor:pointer}
 button:hover,button.on{color:var(--link)}svg{width:1.3rem;height:1.3rem;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linejoin:round}
 button.on[value=fav] svg{fill:currentColor}
+dialog{box-sizing:border-box;width:min(24rem,92vw);padding:1rem;color:var(--ink);background:var(--card);border:1px solid var(--mute);border-radius:8px}
+dialog::backdrop{background:#0008}dialog div{display:flex;justify-content:flex-end;gap:.5rem;margin-top:.75rem}
+dialog input{box-sizing:border-box;width:100%;font:inherit;padding:.5rem .75rem;color:inherit;background:var(--bg);border:1px solid var(--mute);border-radius:6px}
+dialog button{width:auto;padding:0 1rem;border:1px solid var(--mute);color:var(--ink)}
+select{font:inherit;padding:.35rem .5rem;color:inherit;background:var(--card);border:1px solid var(--mute);border-radius:6px}
 input[type=search]{box-sizing:border-box;width:100%;font:inherit;padding:.5rem .75rem;margin-bottom:.75rem;color:inherit;background:var(--card);border:1px solid var(--mute);border-radius:6px}
 .tags{display:flex;flex-wrap:wrap;gap:.5rem;margin:.5rem 0}a.tag{text-decoration:none}a.tag[aria-current]{color:var(--ink);font-weight:700}
-</style><nav>${nav}</nav>
-<form action="/"><input type="search" name="q" value="${esc(q)}" placeholder="Search all links" aria-label="Search"></form>
+</style><div class="bar"><nav>${nav}</nav>
+<select aria-label="Site"><option value="">All sites</option>${Object.keys(counts).sort().map((h) =>
+  `<option value="${esc(h)}"${h === site ? ' selected' : ''}>${esc(h)} (${counts[h]})</option>`).join('')}</select></div>
+<form action="/"><input type="hidden" name="site" value="${esc(site)}"><input type="search" name="q" value="${esc(q)}" placeholder="Search all links" aria-label="Search"></form>
 <div class="tags">${allTags.results.map((r) => chip(r.tag)).join('')}</div>
-${items || (q || tag ? '<p>Nothing found.</p>' : '<p>Nothing here yet. Send a link to the bot and it will show up in New.</p>')}
+${items || (q || tag || site ? '<p>Nothing found.</p>' : '<p>Nothing here yet. Send a link to the bot and it will show up in New.</p>')}
+<dialog id="tagger" data-all="${esc(JSON.stringify(allTags.results.map((r) => r.tag)))}">
+<form method="dialog">
+  <input list="taglist" autocomplete="off" aria-label="Tags" placeholder="Tags, comma separated">
+  <datalist id="taglist"></datalist>
+  <div><button value="save">Save</button><button value="cancel">Cancel</button></div>
+</form></dialog>
 <script>
-// Tags button: edit the list in a simple dialog
-document.addEventListener('submit', (e) => {
-  const form = e.target;
-  if (!('tags' in form.dataset)) return;
-  const value = prompt('Tags, comma separated', form.dataset.tags);
-  if (value === null) e.preventDefault();
-  else form.elements.tags.value = value;
+// Site filter: keep the other filters, change only the site
+document.addEventListener('change', (e) => {
+  if (e.target.tagName !== 'SELECT') return;
+  const url = new URL(location.href);
+  if (e.target.value) url.searchParams.set('site', e.target.value);
+  else url.searchParams.delete('site');
+  location.href = url.href;
 });
+// Tags dialog with suggestions from the existing tags
+const suggest = (input) => {
+  const parts = input.value.split(',');
+  parts.pop();
+  const used = parts.map((t) => t.trim().toLowerCase());
+  const head = parts.length ? parts.join(',') + ', ' : '';
+  const all = JSON.parse(document.getElementById('tagger').dataset.all);
+  document.getElementById('taglist').replaceChildren(
+    ...all.filter((t) => !used.includes(t)).map((t) => new Option(head + t)));
+};
+document.addEventListener('click', (e) => {
+  const button = e.target.closest('button[data-tag-id]');
+  if (!button) return;
+  const dialog = document.getElementById('tagger');
+  const input = dialog.querySelector('input');
+  dialog.dataset.id = button.dataset.tagId;
+  dialog.returnValue = '';
+  input.value = button.dataset.tags ? button.dataset.tags + ', ' : '';
+  suggest(input);
+  dialog.showModal();
+});
+document.addEventListener('input', (e) => {
+  if (e.target.getAttribute('list') === 'taglist') suggest(e.target);
+});
+// "close" does not bubble, so listen in the capture phase
+document.addEventListener('close', (e) => {
+  const dialog = e.target;
+  if (dialog.returnValue !== 'save') return;
+  const tags = dialog.querySelector('input').value;
+  refresh({ method: 'POST', body: new URLSearchParams({ id: dialog.dataset.id, do: 'tags', tags }) });
+}, true);
 // Link click (left or middle button): mark as read in the background
 const markRead = (e) => {
   const a = e.target.closest('a[data-id]');
@@ -297,10 +359,12 @@ document.addEventListener('submit', (e) => {
   e.preventDefault();
   refresh({ method: 'POST', body: new URLSearchParams(new FormData(e.target, e.submitter)) });
 });
-document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden && !document.querySelector('dialog[open]')) refresh(); });
 </script>`,
     { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } });
 }
+
+const hostOf = (u) => new URL(u).hostname.replace(/^www\./, '');
 
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
